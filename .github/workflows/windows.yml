@@ -149,37 +149,44 @@ jobs:
             }
           }
           '@
-          $app = "$env:LOCALAPPDATA\Programs\RSCode"
+          # Isolated directory: the update step below owns the default user installation directory.
+          $app = "$env:RUNNER_TEMP\rscode-redirectionguard"
+          $before = @(Get-Process rscode -ErrorAction SilentlyContinue | ForEach-Object Id)
           $setup = Get-Item native/target/RSCodeUserSetup-x64-*.exe
           # No -Wait: on Windows it also waits for descendants, and Setup leaves the launched RSCode running.
-          $install = Start-Process $setup.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/MERGETASKS=runcode' -PassThru
+          $install = Start-Process $setup.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/MERGETASKS=runcode', "/DIR=`"$app`"" -PassThru
           $policy = $null
+          $launched = $null
           $cleanupFailed = $false
           try {
             if (-not $install.WaitForExit(300000)) {
-              # Do not leave a setup running into the update step that installs into the same directory.
+              # Do not leave a setup running that could keep writing after this step fails.
               & taskkill /PID $install.Id /T /F | Out-Null
               [void]$install.WaitForExit(30000)
               throw 'User setup did not finish in 5 minutes'
             }
             if ($install.ExitCode) { throw "User setup failed with exit code $($install.ExitCode)" }
-            $launched = $null
             for ($i = 0; $i -lt 60 -and -not $launched; $i++) {
               Start-Sleep 1
-              $launched = Get-Process rscode -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$app\*" } | Select-Object -First 1
+              $launched = Get-Process rscode -ErrorAction SilentlyContinue | Where-Object { $before -notcontains $_.Id } | Select-Object -First 1
             }
             if (-not $launched) { throw 'The user setup did not start RSCode' }
             $policy = [Mitigation]::RedirectionTrust($launched.Id)
             Write-Host "setup-launched rscode.exe (PID $($launched.Id)): RedirectionTrust flags = $policy"
           } finally {
-            # Leave the install directory clean for the update step even if the check above failed.
-            Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$app\*" } | Stop-Process -Force
+            # Own the cleanup even if the check above failed; this directory is private to the step.
+            if ($launched) { & taskkill /PID $launched.Id /T /F 2>$null | Out-Null }
+            Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -like '*rscode-redirectionguard*' } | Stop-Process -Force -ErrorAction SilentlyContinue
             if (Test-Path "$app\unins000.exe") {
               $uninstall = Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru -Wait
               if ($uninstall.ExitCode -or (Test-Path "$app\rscode.exe")) { $cleanupFailed = $true }
             }
+            if (Test-Path $app) {
+              Remove-Item $app -Recurse -Force -ErrorAction SilentlyContinue
+              if (Test-Path $app) { $cleanupFailed = $true }
+            }
           }
-          if ($cleanupFailed) { throw 'Uninstall failed after the setup-launched RSCode check' }
+          if ($cleanupFailed) { throw 'Cleanup failed after the setup-launched RSCode check' }
           if ($policy -band 1) { throw 'The setup-launched RSCode inherited RedirectionGuard from Inno Setup' }
       # updateService.win32.ts on the runner: the same build one release lower, installed and reading a local feed
       # that names the setup above, checks, downloads, restarts to update and comes back as the setup's release.
