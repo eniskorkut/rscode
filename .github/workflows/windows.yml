@@ -151,7 +151,9 @@ jobs:
           '@
           $app = "$env:LOCALAPPDATA\Programs\RSCode"
           $setup = Get-Item native/target/RSCodeUserSetup-x64-*.exe
-          $install = Start-Process $setup.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/MERGETASKS=runcode' -PassThru -Wait
+          # No -Wait: on Windows it also waits for descendants, and Setup leaves the launched RSCode running.
+          $install = Start-Process $setup.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/MERGETASKS=runcode' -PassThru
+          if (-not $install.WaitForExit(300000)) { throw 'User setup did not finish in 5 minutes' }
           if ($install.ExitCode) { throw "User setup failed with exit code $($install.ExitCode)" }
           $launched = $null
           for ($i = 0; $i -lt 60 -and -not $launched; $i++) {
