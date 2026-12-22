@@ -156,7 +156,12 @@ jobs:
           $policy = $null
           $cleanupFailed = $false
           try {
-            if (-not $install.WaitForExit(300000)) { throw 'User setup did not finish in 5 minutes' }
+            if (-not $install.WaitForExit(300000)) {
+              # Do not leave a setup running into the update step that installs into the same directory.
+              & taskkill /PID $install.Id /T /F | Out-Null
+              [void]$install.WaitForExit(30000)
+              throw 'User setup did not finish in 5 minutes'
+            }
             if ($install.ExitCode) { throw "User setup failed with exit code $($install.ExitCode)" }
             $launched = $null
             for ($i = 0; $i -lt 60 -and -not $launched; $i++) {
